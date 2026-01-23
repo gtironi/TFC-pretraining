@@ -1,6 +1,8 @@
 """Updated implementation for TF-C -- Xiang Zhang, Jan 16, 2023"""
 
 import os
+import sys
+import importlib
 import numpy as np
 from datetime import datetime
 import argparse
@@ -55,7 +57,11 @@ training_mode = args.training_mode
 run_description = args.run_description
 logs_save_dir = args.logs_save_dir
 os.makedirs(logs_save_dir, exist_ok=True)
-exec(f'from config_files.{pretrain_dataset}_Configs import Config as Configs')
+# Adiciona o diretório pai ao sys.path para importar config_files
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+# Importa dinamicamente o módulo de configuração
+config_module = importlib.import_module(f'config_files.{pretrain_dataset}_Configs')
+Configs = config_module.Config
 configs = Configs()
 
 # # ##### fix random seeds for reproducibility ########
@@ -90,6 +96,18 @@ logger.debug("=" * 45)
 sourcedata_path = f"../../datasets/{pretrain_dataset}"
 targetdata_path = f"../../datasets/{targetdata}"
 subset = True  # if subset= true, use a subset for debugging.
+
+# Detectar número de classes do dataset alvo e atualizar configuração
+if training_mode != "pre_train":
+    target_train_data = torch.load(os.path.join(targetdata_path, "train.pt"))
+    target_labels = target_train_data["labels"]
+    target_num_classes = len(torch.unique(target_labels))
+    # Atualizar num_classes_target se necessário
+    if hasattr(configs, 'num_classes_target') and configs.num_classes_target != target_num_classes:
+        print(f"Ajustando num_classes_target: {configs.num_classes_target} -> {target_num_classes} (baseado no dataset {targetdata})")
+        logger.debug(f"Ajustando num_classes_target: {configs.num_classes_target} -> {target_num_classes}")
+        configs.num_classes_target = target_num_classes
+
 train_dl, valid_dl, test_dl = data_generator(sourcedata_path, targetdata_path, configs, training_mode, subset = subset)
 logger.debug("Data loaded ...")
 

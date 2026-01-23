@@ -2,11 +2,22 @@ import os
 import sys
 sys.path.append("..")
 
+import warnings
+# Suppress warnings for ill-defined metrics during training
+warnings.filterwarnings('ignore', category=UserWarning, module='sklearn.metrics._classification')
+# Suppress RuntimeWarning for invalid division in average_precision_score when classes have no positive samples
+warnings.filterwarnings('ignore', category=RuntimeWarning, module='sklearn.metrics._ranking')
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+import numpy as np
+
 from loss import *
 from sklearn.metrics import roc_auc_score, classification_report, confusion_matrix, \
     average_precision_score, accuracy_score, precision_score,f1_score,recall_score
 from sklearn.neighbors import KNeighborsClassifier
-from model import * 
+from model import *
 
 def one_hot_encoding(X):
     X = [int(x) for x in X]
@@ -27,7 +38,7 @@ def Trainer(model,  model_optimizer, classifier, classifier_optimizer, train_dl,
             # Train and validate
             """Train. In fine-tuning, this part is also trained???"""
             train_loss = model_pretrain(model, model_optimizer, criterion, train_dl, config, device, training_mode)
-            logger.debug(f'\nPre-training Epoch : {epoch}', f'Train Loss : {train_loss:.4f}')
+            logger.debug(f'\nPre-training Epoch : {epoch}, Train Loss : {train_loss:.4f}')
 
         os.makedirs(os.path.join(experiment_log_dir, "saved_models"), exist_ok=True)
         chkpoint = {'model_state_dict': model.state_dict()}
@@ -70,7 +81,7 @@ def Trainer(model,  model_optimizer, classifier, classifier_optimizer, train_dl,
                                                              classifier=classifier, classifier_optimizer=classifier_optimizer)
             performance_list.append(performance)
 
-            """Use KNN as another classifier; it's an alternation of the MLP classifier in function model_test. 
+            """Use KNN as another classifier; it's an alternation of the MLP classifier in function model_test.
             Experiments show KNN and MLP may work differently in different settings, so here we provide both. """
             # train classifier: KNN
             neigh = KNeighborsClassifier(n_neighbors=5)
@@ -85,11 +96,17 @@ def Trainer(model,  model_optimizer, classifier, classifier_optimizer, train_dl,
             # print(classification_report(label_test, knn_result, digits=4))
             # print(confusion_matrix(label_test, knn_result))
             knn_acc = accuracy_score(label_test, knn_result)
-            precision = precision_score(label_test, knn_result, average='macro', )
-            recall = recall_score(label_test, knn_result, average='macro', )
-            F1 = f1_score(label_test, knn_result, average='macro')
-            auc = roc_auc_score(one_hot_label_test, knn_result_score, average="macro", multi_class="ovr")
-            prc = average_precision_score(one_hot_label_test, knn_result_score, average="macro")
+            precision = precision_score(label_test, knn_result, average='macro', zero_division=0)
+            recall = recall_score(label_test, knn_result, average='macro', zero_division=0)
+            F1 = f1_score(label_test, knn_result, average='macro', zero_division=0)
+            try:
+                auc = roc_auc_score(one_hot_label_test, knn_result_score, average="macro", multi_class="ovr")
+            except:
+                auc = np.float(0)
+            try:
+                prc = average_precision_score(one_hot_label_test, knn_result_score, average="macro")
+            except:
+                prc = np.float(0)
             print('KNN Testing: Acc=%.4f| Precision = %.4f | Recall = %.4f | F1 = %.4f | AUROC= %.4f | AUPRC=%.4f'%
                   (knn_acc, precision, recall, F1, auc, prc))
             KNN_f1.append(F1)
@@ -190,20 +207,40 @@ def model_finetune(model, model_optimizer, val_dl, config, device, training_mode
         fea_concat = torch.cat((z_t, z_f), dim=1)
         predictions = classifier(fea_concat)
         fea_concat_flat = fea_concat.reshape(fea_concat.shape[0], -1)
+
+        # Validate labels before calculating loss
+        num_classes = config.num_classes_target
+        if labels.max() >= num_classes or labels.min() < 0:
+            print(f"WARNING: Labels out of expected range! Min: {labels.min()}, Max: {labels.max()}, Expected: [0, {num_classes-1}]")
+            print(f"Unique values in labels: {torch.unique(labels)}")
+            # Clamp labels to valid range
+            labels = torch.clamp(labels, 0, num_classes - 1)
+
+        # Check if the number of classes in predictions matches the configuration
+        if predictions.shape[1] != num_classes:
+            raise ValueError(f"Mismatch: predictions has {predictions.shape[1]} classes, but config expects {num_classes}")
+
         loss_p = criterion(predictions, labels)
 
         lam = 0.1
         loss = loss_p + l_TF + lam*(loss_t + loss_f)
 
         acc_bs = labels.eq(predictions.detach().argmax(dim=1)).float().mean()
-        onehot_label = F.one_hot(labels)
+        onehot_label = F.one_hot(labels, num_classes=num_classes)
         pred_numpy = predictions.detach().cpu().numpy()
+        onehot_np = onehot_label.detach().cpu().numpy()
 
         try:
-            auc_bs = roc_auc_score(onehot_label.detach().cpu().numpy(), pred_numpy, average="macro", multi_class="ovr" )
+            auc_bs = roc_auc_score(onehot_np, pred_numpy, average="macro", multi_class="ovr")
         except:
             auc_bs = np.float(0)
-        prc_bs = average_precision_score(onehot_label.detach().cpu().numpy(), pred_numpy)
+
+        # Convert logits to probabilities using softmax before average_precision_score
+        pred_probs = F.softmax(torch.from_numpy(pred_numpy), dim=1).numpy()
+        try:
+            prc_bs = average_precision_score(onehot_np, pred_probs, average="macro")
+        except:
+            prc_bs = np.float(0)
 
         total_acc.append(acc_bs)
         total_auc.append(auc_bs)
@@ -223,9 +260,9 @@ def model_finetune(model, model_optimizer, val_dl, config, device, training_mode
 
     labels_numpy = labels.detach().cpu().numpy()
     pred_numpy = np.argmax(pred_numpy, axis=1)
-    precision = precision_score(labels_numpy, pred_numpy, average='macro', )
-    recall = recall_score(labels_numpy, pred_numpy, average='macro', )
-    F1 = f1_score(labels_numpy, pred_numpy, average='macro', )
+    precision = precision_score(labels_numpy, pred_numpy, average='macro', zero_division=0)
+    recall = recall_score(labels_numpy, pred_numpy, average='macro', zero_division=0)
+    F1 = f1_score(labels_numpy, pred_numpy, average='macro', zero_division=0)
     ave_loss = torch.tensor(total_loss).mean()
     ave_acc = torch.tensor(total_acc).mean()
     ave_auc = torch.tensor(total_auc).mean()
@@ -264,17 +301,36 @@ def model_test(model,  test_dl, config,  device, training_mode, classifier=None,
             fea_concat_flat = fea_concat.reshape(fea_concat.shape[0], -1)
             emb_test_all.append(fea_concat_flat)
 
+            # Validate labels before calculating loss
+            num_classes = config.num_classes_target
+            if labels.max() >= num_classes or labels.min() < 0:
+                print(f"WARNING: Labels out of expected range! Min: {labels.min()}, Max: {labels.max()}, Expected: [0, {num_classes-1}]")
+                print(f"Unique values in labels: {torch.unique(labels)}")
+                # Clamp labels to valid range
+                labels = torch.clamp(labels, 0, num_classes - 1)
+
+            # Check if the number of classes in predictions matches the configuration
+            if predictions_test.shape[1] != num_classes:
+                raise ValueError(f"Mismatch: predictions_test has {predictions_test.shape[1]} classes, but config expects {num_classes}")
+
             loss = criterion(predictions_test, labels)
             acc_bs = labels.eq(predictions_test.detach().argmax(dim=1)).float().mean()
-            onehot_label = F.one_hot(labels)
+            onehot_label = F.one_hot(labels, num_classes=num_classes)
             pred_numpy = predictions_test.detach().cpu().numpy()
             labels_numpy = labels.detach().cpu().numpy()
+            onehot_np_test = onehot_label.detach().cpu().numpy()
+
             try:
-                auc_bs = roc_auc_score(onehot_label.detach().cpu().numpy(), pred_numpy,
-                                   average="macro", multi_class="ovr")
+                auc_bs = roc_auc_score(onehot_np_test, pred_numpy, average="macro", multi_class="ovr")
             except:
                 auc_bs = np.float(0)
-            prc_bs = average_precision_score(onehot_label.detach().cpu().numpy(), pred_numpy, average="macro")
+
+            # Convert logits to probabilities using softmax before average_precision_score
+            pred_probs_test = F.softmax(torch.from_numpy(pred_numpy), dim=1).numpy()
+            try:
+                prc_bs = average_precision_score(onehot_np_test, pred_probs_test, average="macro")
+            except:
+                prc_bs = np.float(0)
             pred_numpy = np.argmax(pred_numpy, axis=1)
 
             total_acc.append(acc_bs)
@@ -292,9 +348,9 @@ def model_test(model,  test_dl, config,  device, training_mode, classifier=None,
 
     # print('Test classification report', classification_report(labels_numpy_all, pred_numpy_all))
     # print(confusion_matrix(labels_numpy_all, pred_numpy_all))
-    precision = precision_score(labels_numpy_all, pred_numpy_all, average='macro', )
-    recall = recall_score(labels_numpy_all, pred_numpy_all, average='macro', )
-    F1 = f1_score(labels_numpy_all, pred_numpy_all, average='macro', )
+    precision = precision_score(labels_numpy_all, pred_numpy_all, average='macro', zero_division=0)
+    recall = recall_score(labels_numpy_all, pred_numpy_all, average='macro', zero_division=0)
+    F1 = f1_score(labels_numpy_all, pred_numpy_all, average='macro', zero_division=0)
     acc = accuracy_score(labels_numpy_all, pred_numpy_all, )
 
     total_loss = torch.tensor(total_loss).mean()
