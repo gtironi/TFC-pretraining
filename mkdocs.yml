@@ -1,0 +1,71 @@
+site_name: Documentação TFC, SimCLR e PatchTST
+site_description: Documentação completa sobre modelos de aprendizado auto-supervisionado para séries temporais
+site_author: Gustavo
+
+# Os arquivos markdown estão no diretório docs/
+docs_dir: docs
+
+theme:
+  name: material
+  palette:
+    # Light mode
+    - scheme: default
+      primary: blue
+      accent: blue
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    # Dark mode
+    - scheme: slate
+      primary: blue
+      accent: blue
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.annotate
+
+markdown_extensions:
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - admonition
+  - pymdownx.details
+  - pymdownx.tabbed:
+      alternate_style: true
+  - attr_list
+  - md_in_html
+
+nav:
+  - Início: README.md
+  - Visão Geral: 01_visao_geral.md
+  - Formato de Dados: 02_formato_dados.md
+  - Pré-processamento: 03_preprocessamento.md
+  - Janelamento: 04_janelamento.md
+  - Implementações:
+    - TFC: 05_tfc_implementacao.md
+    - SimCLR: 06_simclr_implementacao.md
+    - PatchTST: 07_patchtst_implementacao.md
+  - Adaptação para Novo Dataset: 08_adaptacao_dataset.md
+  - Configurações: 09_configuracoes.md
+  - Treinamento: 10_treinamento.md
+
+plugins:
+  - search
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com
